@@ -1,0 +1,759 @@
+// AgentHub canonical schema — PostgreSQL (see docs/DATABASE.md).
+// Local dev without Docker/Postgres binaries: `npm run db:dev` starts an
+// embedded PostgreSQL (devDependency) or point DATABASE_URL at any free
+// PostgreSQL (Neon/Supabase free tier, local install). One schema only.
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+enum AgentStatus {
+  AVAILABLE
+  WORKING
+  THINKING
+  WAITING
+  REVIEWING
+  COMPLETED
+  FAILED
+  OFFLINE
+}
+enum TaskStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  WAITING_APPROVAL
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+enum Priority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+enum CredentialStatus {
+  NOT_CONNECTED
+  CONNECTED
+  INVALID
+  DISABLED
+}
+enum ExecutionStatus {
+  QUEUED
+  RUNNING
+  PAUSED
+  WAITING_APPROVAL
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+enum DocStatus {
+  UPLOADED
+  PROCESSING
+  READY
+  FAILED
+}
+enum KnowledgeScope {
+  PERSONAL
+  ORGANIZATION
+  TEAM
+  AGENT
+}
+enum ToolCallStatus {
+  PENDING_APPROVAL
+  RUNNING
+  COMPLETED
+  FAILED
+  REJECTED
+}
+enum Plan {
+  FREE
+  PRO
+  TEAM
+}
+
+model User {
+  id String @id @default(uuid()) @db.Uuid
+  email String @unique
+  passwordHash String
+  name String
+  locale String @default("en")
+  theme String @default("dark")
+  memberships Membership[]
+  agents Agent[] @relation("AgentCreator")
+  conversations Conversation[]
+  messages Message[]
+  notifications Notification[]
+  auditLogs AuditLog[]
+  knowledgeBases KnowledgeBase[]
+  workflows Workflow[] @relation("WorkflowCreator")
+  sentInvites OrganizationInvite[] @relation("InviteSender")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+model Organization {
+  id String @id @default(uuid()) @db.Uuid
+  name String
+  slug String @unique
+  defaultProviderId String? @db.Uuid
+  defaultModelId String? @db.Uuid
+  defaultProvider AIProvider? @relation("OrgDefaultProvider",fields:[defaultProviderId],references:[id],onDelete:SetNull)
+  defaultModel AIModel? @relation("OrgDefaultModel",fields:[defaultModelId],references:[id],onDelete:SetNull)
+  memberships Membership[]
+  agents Agent[]
+  teams Team[]
+  credentials ProviderCredential[]
+  conversations Conversation[]
+  tasks Task[]
+  executions Execution[]
+  workflows Workflow[]
+  workflowExecutions WorkflowExecution[]
+  knowledgeBases KnowledgeBase[]
+  documents Document[]
+  tools Tool[]
+  mcpServers McpServer[]
+  toolCalls ToolCall[]
+  usageRecords UsageRecord[]
+  notifications Notification[]
+  auditLogs AuditLog[]
+  subscription Subscription?
+  invites OrganizationInvite[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+model Membership {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  organizationId String @db.Uuid
+  role Role @default(MEMBER)
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  @@unique([userId,organizationId])
+  @@index([organizationId])
+}
+model AIProvider {
+  id String @id @default(uuid()) @db.Uuid
+  slug String @unique
+  name String
+  baseUrl String?
+  docsUrl String?
+  isEnabled Boolean @default(true)
+  models AIModel[]
+  credentials ProviderCredential[]
+  agents Agent[]
+  usageRecords UsageRecord[]
+  defaultForOrganizations Organization[] @relation("OrgDefaultProvider")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+model AIModel {
+  id String @id @default(uuid()) @db.Uuid
+  providerId String @db.Uuid
+  slug String
+  name String
+  contextWindow Int?
+  maxOutputTokens Int?
+  capabilities Json @default("{}")
+  inputPricePer1M Decimal? @db.Decimal(12,6)
+  outputPricePer1M Decimal? @db.Decimal(12,6)
+  isEnabled Boolean @default(true)
+  provider AIProvider @relation(fields:[providerId],references:[id],onDelete:Cascade)
+  agents Agent[]
+  usageRecords UsageRecord[]
+  defaultForOrganizations Organization[] @relation("OrgDefaultModel")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([providerId,slug])
+}
+model ProviderCredential {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  providerId String @db.Uuid
+  status CredentialStatus @default(NOT_CONNECTED)
+  encryptedKey String? // AES-256-GCM ciphertext (base64) only, never plaintext
+  keyIv String? // AES-256-GCM IV (base64)
+  keyAuthTag String? // AES-256-GCM auth tag (base64)
+  keyHint String? // masked hint only, e.g. "…ab12"
+  lastValidatedAt DateTime?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  provider AIProvider @relation(fields:[providerId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([organizationId,providerId])
+}
+model Agent {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  createdById String? @db.Uuid
+  providerId String? @db.Uuid
+  modelId String? @db.Uuid
+  name String
+  role String
+  category String @default("Business")
+  description String @default("")
+  avatar String @default("")
+  systemPrompt String @default("")
+  personality String @default("")
+  status AgentStatus @default(AVAILABLE)
+  currentActivity String? // activity code (chat|playground) only while THINKING/WORKING; null otherwise — never invented progress
+  temperature Float @default(0.7)
+  maxTokens Int @default(4096)
+  maxSteps Int @default(10)
+  memoryConfig Json @default("{}")
+  permissions Json @default("{}")
+  isTemplate Boolean @default(false)
+  isArchived Boolean @default(false)
+  currentTaskId String? @db.Uuid
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  createdBy User? @relation("AgentCreator",fields:[createdById],references:[id],onDelete:SetNull)
+  provider AIProvider? @relation(fields:[providerId],references:[id],onDelete:SetNull)
+  model AIModel? @relation(fields:[modelId],references:[id],onDelete:SetNull)
+  versions AgentVersion[]
+  teamMemberships TeamMember[]
+  ledTeams Team[] @relation("TeamLeader")
+  toolCalls ToolCall[]
+  conversations Conversation[]
+  tasks Task[]
+  executions Execution[]
+  toolPermissions AgentToolPermission[]
+  knowledgeBases KnowledgeBase[]
+  usageRecords UsageRecord[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,status])
+}
+model AgentVersion {
+  id String @id @default(uuid()) @db.Uuid
+  agentId String @db.Uuid
+  version Int
+  snapshot Json
+  agent Agent @relation(fields:[agentId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@unique([agentId,version])
+}
+model Team {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  leaderAgentId String? @db.Uuid
+  name String
+  description String @default("")
+  instructions String @default("")
+  permissions Json @default("{}")
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  leader Agent? @relation("TeamLeader",fields:[leaderAgentId],references:[id],onDelete:SetNull)
+  members TeamMember[]
+  conversations Conversation[]
+  tasks Task[]
+  knowledgeBases KnowledgeBase[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId])
+}
+model TeamMember {
+  id String @id @default(uuid()) @db.Uuid
+  teamId String @db.Uuid
+  agentId String @db.Uuid
+  roleInTeam String @default("member")
+  team Team @relation(fields:[teamId],references:[id],onDelete:Cascade)
+  agent Agent @relation(fields:[agentId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@unique([teamId,agentId])
+  @@index([agentId])
+}
+model Conversation {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  userId String @db.Uuid
+  agentId String? @db.Uuid
+  teamId String? @db.Uuid
+  title String @default("New conversation")
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  agent Agent? @relation(fields:[agentId],references:[id],onDelete:SetNull)
+  team Team? @relation(fields:[teamId],references:[id],onDelete:SetNull)
+  messages Message[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,userId])
+  @@index([agentId,updatedAt])
+}
+model Message {
+  id String @id @default(uuid()) @db.Uuid
+  conversationId String @db.Uuid
+  userId String? @db.Uuid
+  role String // user | assistant | system | tool
+  content String
+  metadata Json @default("{}")
+  conversation Conversation @relation(fields:[conversationId],references:[id],onDelete:Cascade)
+  user User? @relation(fields:[userId],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  @@index([conversationId,createdAt])
+}
+model Task {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  executionId String? @db.Uuid // Phase 5 orchestration run this task belongs to
+  parentTaskId String? @db.Uuid
+  assignedAgentId String? @db.Uuid
+  teamId String? @db.Uuid
+  title String
+  description String @default("")
+  status TaskStatus @default(PENDING)
+  priority Priority @default(NORMAL)
+  mode String @default("manual") // manual|sequential|parallel|autonomous|supervisor
+  kind String @default("subtask") // subtask|compile (planner/review calls are execution events, not tasks)
+  key String? // stable plan key within the execution (dependency editing)
+  sortOrder Int @default(0)
+  attempts Int @default(0)
+  input Json @default("{}")
+  output Json?
+  error String?
+  budgetTokens Int?
+  budgetCost Decimal? @db.Decimal(16,10)
+  startedAt DateTime?
+  completedAt DateTime?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  executionRef Execution? @relation("ExecutionTasks",fields:[executionId],references:[id],onDelete:Cascade)
+  parent Task? @relation("TaskChildren",fields:[parentTaskId],references:[id],onDelete:Cascade)
+  children Task[] @relation("TaskChildren")
+  assignedAgent Agent? @relation(fields:[assignedAgentId],references:[id],onDelete:SetNull)
+  team Team? @relation(fields:[teamId],references:[id],onDelete:SetNull)
+  dependencies TaskDependency[] @relation("TaskDeps")
+  dependents TaskDependency[] @relation("TaskDependents")
+  executions Execution[]
+  usageRecords UsageRecord[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,status])
+  @@index([assignedAgentId])
+  @@index([executionId,sortOrder])
+}
+model TaskDependency {
+  id String @id @default(uuid()) @db.Uuid
+  taskId String @db.Uuid
+  dependsOnTaskId String @db.Uuid
+  task Task @relation("TaskDeps",fields:[taskId],references:[id],onDelete:Cascade)
+  dependsOn Task @relation("TaskDependents",fields:[dependsOnTaskId],references:[id],onDelete:Cascade)
+  @@unique([taskId,dependsOnTaskId])
+}
+model Execution {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  taskId String? @db.Uuid // root/objective task
+  agentId String? @db.Uuid // supervisor/planner agent when applicable
+  createdById String? @db.Uuid
+  title String @default("")
+  objective String @default("")
+  mode String @default("individual") // individual|manual|sequential|parallel|autonomous|supervisor
+  status ExecutionStatus @default(QUEUED)
+  attempt Int @default(1)
+  idempotencyKey String @unique
+  config Json @default("{}") // budgets, approval flags, concurrency, timeouts, team/supervisor selection
+  plan Json? // validated structured plan (autonomous/supervisor), null until planned
+  finalOutput String?
+  agentCallsUsed Int @default(0)
+  stepsUsed Int @default(0)
+  pauseRequested Boolean @default(false)
+  cancelRequested Boolean @default(false)
+  approvedAt DateTime?
+  startedAt DateTime?
+  finishedAt DateTime?
+  error String?
+  errorCode String?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  task Task? @relation(fields:[taskId],references:[id],onDelete:SetNull)
+  agent Agent? @relation(fields:[agentId],references:[id],onDelete:SetNull)
+  tasks Task[] @relation("ExecutionTasks")
+  usageRecords UsageRecord[]
+  events ExecutionEvent[]
+  workflowExecutions WorkflowExecution[]
+  workflowNodeRuns WorkflowNodeRun[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,status])
+  @@index([organizationId,createdAt])
+}
+model ExecutionEvent {
+  id String @id @default(uuid()) @db.Uuid
+  executionId String @db.Uuid
+  type String
+  message String @default("")
+  data Json @default("{}")
+  execution Execution @relation(fields:[executionId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@index([executionId,createdAt])
+}
+model Tool {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String? @db.Uuid // null = built-in tool; set = org-owned (MCP-imported)
+  slug String @unique // built-ins: url_reader etc; MCP: mcp:<serverId>:<toolName>
+  name String
+  description String @default("")
+  kind String @default("builtin") // builtin | mcp
+  config Json @default("{}") // MCP: { mcpServerId, toolName }
+  inputSchema Json @default("{}")
+  outputSchema Json @default("{}")
+  requiresApproval Boolean @default(false)
+  timeoutMs Int @default(30000)
+  isEnabled Boolean @default(false)
+  organization Organization? @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  permissions AgentToolPermission[]
+  toolCalls ToolCall[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,kind])
+}
+model McpServer {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  createdById String? @db.Uuid
+  name String
+  url String
+  authHeaderName String?
+  encryptedAuthValue String? // AES-256-GCM ciphertext only, never plaintext
+  authIv String?
+  authTag String?
+  authHint String?
+  requireApproval Boolean @default(true)
+  status String @default("REGISTERED") // REGISTERED | DISCOVERED | ERROR
+  lastError String?
+  lastDiscoveredAt DateTime?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId])
+}
+model ToolCall {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  toolId String @db.Uuid
+  agentId String? @db.Uuid
+  userId String? @db.Uuid
+  status ToolCallStatus @default(RUNNING)
+  input Json @default("{}")
+  output Json?
+  error String?
+  errorCode String?
+  durationMs Int?
+  approvedById String? @db.Uuid
+  approvedAt DateTime?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  tool Tool @relation(fields:[toolId],references:[id],onDelete:Cascade)
+  agent Agent? @relation(fields:[agentId],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,createdAt])
+  @@index([agentId])
+}
+model AgentToolPermission {
+  id String @id @default(uuid()) @db.Uuid
+  agentId String @db.Uuid
+  toolId String @db.Uuid
+  grantedBy String? @db.Uuid
+  agent Agent @relation(fields:[agentId],references:[id],onDelete:Cascade)
+  tool Tool @relation(fields:[toolId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@unique([agentId,toolId])
+}
+model Workflow {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  createdById String? @db.Uuid
+  name String
+  description String @default("")
+  status WorkflowStatus @default(DRAFT) // DRAFT|ACTIVE(enabled)|PAUSED(disabled)|ARCHIVED
+  definition Json @default("{}") // { nodes:[{key,type,label,config,position}], edges:[{id,from,to,branch}], settings }
+  triggerType String @default("manual_trigger") // derived from the single trigger node
+  version Int @default(1)
+  // Scheduled trigger (derived from trigger node config on save)
+  cronExpression String?
+  timezone String @default("UTC")
+  nextRunAt DateTime?
+  lastRunAt DateTime?
+  // Webhook trigger: token is shown once, only its SHA-256 hash is kept.
+  // The optional HMAC secret is AES-256-GCM encrypted (never plaintext).
+  webhookTokenHash String?
+  webhookTokenHint String?
+  webhookSecretCiphertext String?
+  webhookSecretIv String?
+  webhookSecretTag String?
+  webhookSecretHint String?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  createdBy User? @relation("WorkflowCreator",fields:[createdById],references:[id],onDelete:SetNull)
+  nodes WorkflowNode[]
+  versions WorkflowVersion[]
+  executions WorkflowExecution[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,status])
+  @@index([status,nextRunAt])
+}
+model WorkflowNode {
+  id String @id @default(uuid()) @db.Uuid
+  workflowId String @db.Uuid
+  nodeKey String @default("") // stable key inside the definition graph
+  type String
+  label String @default("")
+  config Json @default("{}")
+  position Json @default("{}")
+  workflow Workflow @relation(fields:[workflowId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@unique([workflowId,nodeKey])
+}
+model WorkflowVersion {
+  id String @id @default(uuid()) @db.Uuid
+  workflowId String @db.Uuid
+  version Int
+  snapshot Json // { name, description, definition }
+  workflow Workflow @relation(fields:[workflowId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@unique([workflowId,version])
+}
+model WorkflowExecution {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  workflowId String @db.Uuid
+  executionId String? @db.Uuid // last Phase 5 execution spawned by a team node
+  createdById String? @db.Uuid
+  workflowVersion Int @default(1)
+  triggerType String @default("manual_trigger") // manual_trigger|scheduled_trigger|webhook_trigger
+  status ExecutionStatus @default(QUEUED)
+  definition Json @default("{}") // graph snapshot at run start; edits never mutate a live run
+  input Json @default("{}")
+  context Json @default("{}") // { variables, nodes: { key: {status, output} } }
+  output Json?
+  finalOutput String?
+  idempotencyKey String? @unique
+  stepsUsed Int @default(0)
+  pauseRequested Boolean @default(false)
+  cancelRequested Boolean @default(false)
+  error String?
+  errorCode String?
+  startedAt DateTime?
+  finishedAt DateTime?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  workflow Workflow @relation(fields:[workflowId],references:[id],onDelete:Cascade)
+  execution Execution? @relation(fields:[executionId],references:[id],onDelete:SetNull)
+  nodeRuns WorkflowNodeRun[]
+  events WorkflowEvent[]
+  usageRecords UsageRecord[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,status])
+  @@index([organizationId,createdAt])
+  @@index([workflowId,createdAt])
+}
+model WorkflowNodeRun {
+  id String @id @default(uuid()) @db.Uuid
+  workflowExecutionId String @db.Uuid
+  nodeKey String
+  type String
+  label String @default("")
+  status String @default("PENDING") // PENDING|RUNNING|WAITING_APPROVAL|COMPLETED|FAILED|SKIPPED|CANCELLED
+  attempts Int @default(0)
+  input Json?
+  output Json?
+  error String?
+  errorCode String?
+  executionId String? @db.Uuid // Phase 5 execution for team_execution nodes
+  approvalComment String?
+  approvedById String? @db.Uuid
+  approvedAt DateTime?
+  approvalDeadline DateTime?
+  startedAt DateTime?
+  completedAt DateTime?
+  workflowExecution WorkflowExecution @relation(fields:[workflowExecutionId],references:[id],onDelete:Cascade)
+  execution Execution? @relation(fields:[executionId],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([workflowExecutionId,nodeKey])
+  @@index([status,approvalDeadline])
+}
+model WorkflowEvent {
+  id String @id @default(uuid()) @db.Uuid
+  workflowExecutionId String @db.Uuid
+  type String
+  message String @default("")
+  data Json @default("{}")
+  workflowExecution WorkflowExecution @relation(fields:[workflowExecutionId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@index([workflowExecutionId,createdAt])
+}
+model KnowledgeBase {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  ownerUserId String? @db.Uuid
+  agentId String? @db.Uuid
+  teamId String? @db.Uuid
+  name String
+  description String @default("")
+  scope KnowledgeScope @default(ORGANIZATION)
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  owner User? @relation(fields:[ownerUserId],references:[id],onDelete:SetNull)
+  agent Agent? @relation(fields:[agentId],references:[id],onDelete:SetNull)
+  team Team? @relation(fields:[teamId],references:[id],onDelete:SetNull)
+  documents Document[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,scope])
+}
+model Document {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  knowledgeBaseId String @db.Uuid
+  uploadedById String? @db.Uuid
+  filename String
+  mimeType String
+  sizeBytes Int @default(0)
+  storageKey String @default("") // path under server/uploads/<orgId>/, never served statically
+  status DocStatus @default(UPLOADED)
+  error String?
+  extractedChars Int @default(0)
+  embeddingModel String? // provider/model that embedded chunks, null = lexical only
+  processingNote String?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  knowledgeBase KnowledgeBase @relation(fields:[knowledgeBaseId],references:[id],onDelete:Cascade)
+  chunks DocumentChunk[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([knowledgeBaseId,createdAt])
+  @@index([organizationId])
+}
+model DocumentChunk {
+  id String @id @default(uuid()) @db.Uuid
+  documentId String @db.Uuid
+  chunkIndex Int
+  content String
+  charStart Int @default(0)
+  charEnd Int @default(0)
+  page Int?
+  sheet String?
+  // Embedding vector as JSON number[]. Phase 6 probe (2026-12-13):
+  // pgvector is NOT available in the embedded PostgreSQL distribution
+  // (CREATE EXTENSION vector -> "extension \"vector\" is not available"),
+  // so cosine similarity runs in-app. A hosted PostgreSQL with pgvector
+  // can migrate this column later; we never claim pgvector unverified.
+  embedding Json?
+  embeddingModel String?
+  document Document @relation(fields:[documentId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@unique([documentId,chunkIndex])
+}
+model UsageRecord {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  providerId String? @db.Uuid
+  modelId String? @db.Uuid
+  agentId String? @db.Uuid
+  taskId String? @db.Uuid
+  executionId String? @db.Uuid
+  workflowExecutionId String? @db.Uuid
+  inputTokens Int? // null = provider did not report usage, never invented
+  outputTokens Int?
+  estimatedCost Decimal? @db.Decimal(16,10) // null = unknown, never invented; 10dp so sub-cent call costs don't round away
+  durationMs Int?
+  success Boolean @default(true)
+  errorCode String? // normalized provider error code on failure
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  provider AIProvider? @relation(fields:[providerId],references:[id],onDelete:SetNull)
+  model AIModel? @relation(fields:[modelId],references:[id],onDelete:SetNull)
+  agent Agent? @relation(fields:[agentId],references:[id],onDelete:SetNull)
+  task Task? @relation(fields:[taskId],references:[id],onDelete:SetNull)
+  execution Execution? @relation(fields:[executionId],references:[id],onDelete:SetNull)
+  workflowExecution WorkflowExecution? @relation(fields:[workflowExecutionId],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  @@index([organizationId,createdAt])
+  @@index([executionId])
+  @@index([workflowExecutionId])
+  @@index([agentId,createdAt])
+  @@index([providerId,createdAt])
+}
+model Notification {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  organizationId String? @db.Uuid
+  type String
+  title String
+  body String @default("")
+  data Json @default("{}") // { link, limit, period, inviteId, ... } — never secrets
+  isRead Boolean @default(false)
+  readAt DateTime?
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  organization Organization? @relation(fields:[organizationId],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  @@index([userId,isRead])
+  @@index([userId,createdAt])
+}
+model AuditLog {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String? @db.Uuid
+  userId String? @db.Uuid
+  action String
+  entity String @default("")
+  entityId String?
+  metadata Json @default("{}")
+  organization Organization? @relation(fields:[organizationId],references:[id],onDelete:SetNull)
+  user User? @relation(fields:[userId],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  @@index([organizationId,createdAt])
+  @@index([organizationId,action,createdAt])
+  @@index([userId,createdAt])
+}
+model Subscription {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @unique @db.Uuid
+  plan Plan @default(FREE)
+  // Lifecycle: active | trialing | past_due | canceled | incomplete.
+  // Phase 8 is billing PREPARATION only: no payment provider is
+  // connected, plan changes are manual (planSource manual|trial),
+  // and the external ids stay null until Waha approves real billing.
+  status String @default("active")
+  planSource String @default("manual") // manual | trial | stripe (future)
+  billingProvider String? // null until a provider is connected
+  externalCustomerId String?
+  externalSubscriptionId String?
+  currentPeriodStart DateTime?
+  currentPeriodEnd DateTime?
+  trialEndsAt DateTime?
+  cancelAtPeriodEnd Boolean @default(false)
+  monthlyTokenLimit Int? // legacy per-org override; plan catalog is authoritative
+  monthlyCostLimit Decimal? @db.Decimal(12,6)
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+model OrganizationInvite {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  email String
+  role Role @default(MEMBER)
+  tokenHash String @unique // SHA-256 of the invite token; token shown once to inviter
+  invitedById String? @db.Uuid
+  expiresAt DateTime
+  acceptedAt DateTime?
+  acceptedById String? @db.Uuid
+  revokedAt DateTime?
+  organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
+  invitedBy User? @relation("InviteSender",fields:[invitedById],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId,email])
+  @@index([email,expiresAt])
+}

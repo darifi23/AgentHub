@@ -1,0 +1,13 @@
+@tailwind base; @tailwind components; @tailwind utilities;
+body{@apply bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased;}
+.card{@apply bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm;}
+.btn{@apply inline-flex items-center gap-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 text-sm font-medium transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950;}
+.btn-ghost{@apply inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500;}
+.input{@apply w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand-500;}
+.label{@apply block text-sm font-medium mb-1;}
+.badge{@apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;}
+
+/* Phase 9 a11y: muted text contrast in dark mode (slate-500 on
+   slate-900 was 3.75:1, below WCAG AA 4.5:1 for normal text). */
+.dark .text-slate-500{color:#94a3b8}
+.dark .text-brand-600{color:#f472b6}
